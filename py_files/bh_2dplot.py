@@ -18,6 +18,16 @@ _VIEW_AXES = {
     'yz': (1, 2), 'zy': (2, 1),
 }
 
+# black -> deep blue -> pale cyan; gas colours in a layered background, so it
+# stays distinct from the stellar layer drawn with bg_cmap
+GAS_LAYER_CMAP = mcolors.LinearSegmentedColormap.from_list(
+    'gas_layer', ['black', '#0b2a6b', '#2f7fd6', '#bfe6ff'])
+# the gas layer shows only its densest 2 dex, at reduced brightness, so the
+# diffuse halo gas does not fill the box or bleach the stellar layer to white
+GAS_LAYER_DYNAMIC_RANGE_DEX = 2.0
+GAS_LAYER_BRIGHTNESS = 0.6
+PTYPE_NAMES = {0: 'gas', 1: 'DM', 4: 'stars'}
+
 
 def _nice_length(x):
     """A 'nice' round number <= x (1, 2 or 5 x 10^n) for the scale bar."""
@@ -101,8 +111,32 @@ def _adaptive_density(bx, by, weights, edges, k=16):
     return H
 
 
+def _surface_density(bx, by, weights, edges, bg_method, adaptive_k, bg_smooth):
+    """Projected density image on the (edges x edges) grid, per pixel."""
+    if bg_method == 'adaptive':
+        # SPH-like: smooth each particle over its kNN distance (smooth in
+        # sparse outskirts, sharp in the dense disk) -> no salt-and-pepper.
+        return _adaptive_density(bx, by, weights, edges, k=adaptive_k)
+    # 'hist': plain 2D histogram + single fixed-width gaussian
+    H, _, _ = np.histogram2d(bx, by, bins=[edges, edges], weights=weights)
+    return gaussian_filter(H, sigma=bg_smooth) if bg_smooth else H
+
+
+def _masked_log_image(H, bg_method, dynamic_range_dex=3.0):
+    """Masked image and LogNorm for display."""
+    Hpos = H[H > 0]
+    if bg_method == 'adaptive' and Hpos.size:
+        # clip below the peak so the smooth faint tails don't wash
+        vmax_n = Hpos.max()
+        vmin_n = vmax_n * 10 ** -dynamic_range_dex
+        return (np.ma.masked_where(H < vmin_n, H),
+                mcolors.LogNorm(vmin=vmin_n, vmax=vmax_n))
+    return np.ma.masked_where(H <= 0, H), mcolors.LogNorm()
+
+
 def bh_subhalo_2Dplot(sim_file, snap, desired_redshift, subhalo_index,
-                      view='xy', bg_ptype=0, box_length=None, Nbins=400,
+                      view='xy', bg_ptype=0, bg_layers=False,
+                      box_length=None, Nbins=400,
                       radiative_efficiency=0.2,
                       cmap='plasma', bg_cmap='bone', bg_smooth=0.8,
                       bg_method='adaptive', adaptive_k=16, facecolor='black',
@@ -125,8 +159,12 @@ def bh_subhalo_2Dplot(sim_file, snap, desired_redshift, subhalo_index,
     desired_redshift : redshift passed to the particle loaders
     subhalo_index  : subhalo index within the catalogue
     view           : projection plane, one of xy/yx/xz/zx/yz/zy
-    bg_ptype       : particle type for the background image
-                     (0 = gas, 1 = DM, 4 = stars)
+    bg_ptype       : particle type(s) for the background image
+                     (0 = gas, 1 = DM, 4 = stars); a list such as [0, 4]
+                     stacks gas and stars into one mass-weighted map
+    bg_layers      : with several bg_ptype, draw each type as its own colour
+                     layer (gas in GAS_LAYER_CMAP, others in bg_cmap), added
+                     together on black, instead of one stacked map
     box_length     : full side length of the image in kpc; None -> auto
     Nbins          : background image resolution
     radiative_efficiency : eps in L_bol = eps * Mdot c^2 (codebase default 0.2)
@@ -137,6 +175,7 @@ def bh_subhalo_2Dplot(sim_file, snap, desired_redshift, subhalo_index,
     bg_smooth      : gaussian smoothing of the background image, in pixels (hist)
     scalebar       : draw a physical scale bar (twoDplot style) and hide ticks
     show_half_mass_radius : faint dotted circle at the stellar half-mass radius
+    show_size_legend : draw the BH size key (and, with bg_layers, the layer key)
     logM_ref       : (min, max) log10(M_BH/Msun) mapped onto (s_min, s_max)
     lum_floor      : L_bol value assigned to non-accreting (Mdot=0) BHs
     vmin, vmax     : colour limits for log10(L_bol); None -> from data
@@ -204,55 +243,67 @@ def bh_subhalo_2Dplot(sim_file, snap, desired_redshift, subhalo_index,
     # ---- background: smoothed subhalo surface density --------------------
     # (styling borrowed from twoDplot.galaxy2Dplots: mass-weighted projection,
     #  gaussian smoothing, log10, displayed with a clipped dynamic range)
-    bg = _load_subhalo_field(sim_file, 'Coordinates', bg_ptype,
-                             desired_redshift, subhalo_index)
-    if bg is not None:
-        bg_d = _recentre(bg)
-        bx, by = bg_d[:, ih], bg_d[:, iv]
-
+    bg_ptypes = [int(p_type) for p_type in np.atleast_1d(bg_ptype)]
+    layers = []                                   # (p_type, bx, by, weights)
+    for p_type in bg_ptypes:
+        coords = _load_subhalo_field(sim_file, 'Coordinates', p_type,
+                                     desired_redshift, subhalo_index)
+        if coords is None:
+            continue
         # Gas/stars carry a per-particle Masses field -> mass-weighted density.
         # DM has no Masses field (all DM particles share one mass), so that
         # load raises; fall back to unweighted counts, which give the same
         # density *shape* for a uniform-mass type (we log + percentile-clip
         # below, so the absolute normalisation is irrelevant).
-        weights = None
         try:
-            mfield = _load_subhalo_field(sim_file, 'Masses', bg_ptype,
+            masses = _load_subhalo_field(sim_file, 'Masses', p_type,
                                          desired_redshift, subhalo_index)
-            if mfield is not None:
-                weights = np.ravel(mfield)
         except Exception:
-            weights = None
+            masses = None
+        bg_d = _recentre(coords)
+        layers.append((p_type, bg_d[:, ih], bg_d[:, iv],
+                       None if masses is None else np.ravel(masses)))
 
-        edges = np.linspace(-half, half, Nbins + 1)
-        pix_kpc = box_length / Nbins
-        if bg_method == 'adaptive':
-            # SPH-like: smooth each particle over its kNN distance (smooth in
-            # sparse outskirts, sharp in the dense disk) -> no salt-and-pepper.
-            H = _adaptive_density(bx, by, weights, edges, k=adaptive_k)
-        else:  # 'hist': plain 2D histogram + single fixed-width gaussian
-            H, _, _ = np.histogram2d(bx, by, bins=[edges, edges],
-                                     weights=weights)
-            if bg_smooth:
-                H = gaussian_filter(H, sigma=bg_smooth)
+    edges = np.linspace(-half, half, Nbins + 1)
+    if not layers:
+        print(f"subhalo {subhalo_index} has no p_type={bg_ptypes} particles "
+              "for the background.")
+    elif bg_layers:
+        # each layer is normalised to its own peak; masked pixels map to the
+        # colormap's transparent 'bad' colour, i.e. add nothing
+        rgb = np.zeros((Nbins, Nbins, 3))
+        for p_type, bx, by, weights in layers:
+            H = _surface_density(bx, by, weights, edges, bg_method, adaptive_k,
+                                 bg_smooth)
+            if p_type == 0:
+                Hm, norm = _masked_log_image(H, bg_method, GAS_LAYER_DYNAMIC_RANGE_DEX)
+                rgb += GAS_LAYER_BRIGHTNESS * GAS_LAYER_CMAP(norm(Hm))[..., :3]
+            else:
+                Hm, norm = _masked_log_image(H, bg_method)
+                rgb += plt.get_cmap(bg_cmap)(norm(Hm))[..., :3]
+        ax.imshow(np.clip(rgb, 0.0, 1.0).transpose(1, 0, 2), origin='lower',
+                  extent=(-half, half, -half, half), interpolation='nearest',
+                  zorder=0)
+        if show_size_legend:
+            for row, (p_type, *_) in enumerate(layers):
+                layer_cmap = GAS_LAYER_CMAP if p_type == 0 else plt.get_cmap(bg_cmap)
+                ax.text(0.03, 0.97 - 0.06 * row, PTYPE_NAMES.get(p_type, f"p_type {p_type}"),
+                        transform=ax.transAxes, ha='left', va='top', fontsize=10,
+                        fontweight='bold', color=layer_cmap(0.8), zorder=4)
+    else:
+        if len(layers) > 1 and any(weights is None for *_, weights in layers):
+            raise ValueError(f"cannot stack p_types {bg_ptypes}: only types with a "
+                             "Masses field (gas, stars) can be combined")
+        bx = np.concatenate([layer[1] for layer in layers])
+        by = np.concatenate([layer[2] for layer in layers])
+        weights = (None if layers[0][3] is None
+                   else np.concatenate([layer[3] for layer in layers]))
+        H = _surface_density(bx, by, weights, edges, bg_method, adaptive_k, bg_smooth)
         if weights is not None:
-            H = H * 1e10 / h / (pix_kpc ** 2)             # Msun / kpc^2
-
-        Hpos = H[H > 0]
-        if bg_method == 'adaptive' and Hpos.size:
-            # clip to 3 dex below the peak so the smooth faint tails don't wash
-            vmax_n = Hpos.max()
-            vmin_n = vmax_n * 1e-3
-            Hm = np.ma.masked_where(H < vmin_n, H)
-            norm = mcolors.LogNorm(vmin=vmin_n, vmax=vmax_n)
-        else:
-            Hm = np.ma.masked_where(H <= 0, H)
-            norm = mcolors.LogNorm()
+            H = H * 1e10 / h / ((box_length / Nbins) ** 2)   # Msun / kpc^2
+        Hm, norm = _masked_log_image(H, bg_method)
         ax.pcolormesh(edges, edges, Hm.T, cmap=bg_cmap,
                       norm=norm, rasterized=True, zorder=0)
-    else:
-        print(f"subhalo {subhalo_index} has no p_type={bg_ptype} particles "
-              "for the background.")
 
     # ---- black hole scatter ---------------------------------------------
     logM = np.log10(MBH)

@@ -125,7 +125,13 @@ def main():
                    help='folder holding every seed-model run')
     p.add_argument('--runs', nargs='+', default=['SM5_DFD_3_TNG', 'SM5_LW10_DFD_3_TNG'],
                    help='run names, one panel each; the galaxy is picked in the first '
-                        'and matched in the others')
+                        '(or in --reference_run) and matched in the others')
+    p.add_argument('--reference_run', default=None,
+                   help='run the galaxy is picked in and matched against, without '
+                        'getting a panel; defaults to the first of --runs')
+    p.add_argument('--labels', nargs='+', default=None,
+                   help='panel titles, one per run in --runs; defaults to the short '
+                        'seed-model names')
     p.add_argument('--redshift', type=float, required=True,
                    help='target redshift; the nearest snapshot is used')
     p.add_argument('--log_stellar_mass', type=float, required=True,
@@ -136,8 +142,12 @@ def main():
     p.add_argument('--max_dlogm', type=float, default=0.1,
                    help='max |log M_star - target| (dex) allowed for any galaxy')
     p.add_argument('--outDir', required=True, help='output directory')
-    p.add_argument('--bg_ptype', type=int, default=0,
-                   help='background particle type (1=DM, 0=gas, 4=stars)')
+    p.add_argument('--bg_ptype', type=int, nargs='+', default=[0],
+                   help='background particle type(s) (1=DM, 0=gas, 4=stars); '
+                        'several (e.g. 0 4) are stacked into one mass-weighted map')
+    p.add_argument('--bg_layers', action='store_true',
+                   help='draw each --bg_ptype as its own colour layer (gas blue, '
+                        'others in --bg_cmap) instead of one stacked map')
     p.add_argument('--views', nargs='+', default=['xy'],
                    choices=sorted(bh_2dplot._VIEW_AXES),
                    help='projection planes, one figure each (e.g. xy xz yz)')
@@ -158,16 +168,22 @@ def main():
     p.add_argument('--dpi', type=int, default=200)
     args = p.parse_args()
 
+    if args.labels is not None and len(args.labels) != len(args.runs):
+        raise ValueError(f"got {len(args.labels)} labels for {len(args.runs)} runs")
+    labels = args.labels or [SEED_MODEL_LABELS.get(run, run) for run in args.runs]
+
     os.makedirs(args.outDir, exist_ok=True)
 
-    sim_files = [os.path.join(args.simPath, run) for run in args.runs]
+    # the reference run, when given separately, is only used to pick the galaxy
+    selection_runs = ([args.reference_run] if args.reference_run else []) + args.runs
+    sim_files = [os.path.join(args.simPath, run) for run in selection_runs]
 
     snap, z = closest_snapshot(sim_files[0], args.redshift)
-    for run, sim_file in zip(args.runs[1:], sim_files[1:]):
+    for run, sim_file in zip(selection_runs[1:], sim_files[1:]):
         snap_run, z_run = closest_snapshot(sim_file, args.redshift)
         if snap_run != snap or not np.isclose(z, z_run, atol=1e-3):
             raise ValueError(f"nearest snapshot to z={args.redshift} is snap {snap} "
-                             f"(z={z:.4f}) in {args.runs[0]} but snap {snap_run} "
+                             f"(z={z:.4f}) in {selection_runs[0]} but snap {snap_run} "
                              f"(z={z_run:.4f}) in {run}")
 
     props = [subhalo_properties(sim_file, snap) for sim_file in sim_files]
@@ -178,7 +194,7 @@ def main():
 
     print(f"target z = {args.redshift} -> snap {snap}, z = {z:.4f}; "
           f"target log M* = {args.log_stellar_mass:.3f}")
-    for run, run_props, index in zip(args.runs, props, indices):
+    for run, run_props, index in zip(selection_runs, props, indices):
         # same ICs in every run -> a small separation means it is the same galaxy
         separation = run_props['position'][index] - reference['position'][reference_index]
         separation -= reference['boxsize'] * np.round(separation / reference['boxsize'])
@@ -190,13 +206,17 @@ def main():
               f"N_BH = {run_props['n_bh'][index]}, {kind}, "
               f"{separation_kpc:.1f} kpc from the reference centre")
 
-    for run, run_props, index in zip(args.runs, props, indices):
+    for run, run_props, index in zip(selection_runs, props, indices):
         dlogm = np.log10(run_props['stellar_mass'][index]) - args.log_stellar_mass
         if abs(dlogm) > args.max_dlogm:
             raise ValueError(f"{run} subhalo {index} is {dlogm:+.2f} dex from the "
                              f"target stellar mass (limit {args.max_dlogm} dex)")
 
-    # one L_bol colour range spanning every subhalo
+    # drop the reference run from the panels when it was given separately
+    n_reference_only = len(selection_runs) - len(args.runs)
+    sim_files, indices = sim_files[n_reference_only:], indices[n_reference_only:]
+
+    # one L_bol colour range spanning every plotted subhalo
     log_lbol = np.concatenate([
         log_bolometric_luminosity(sim_file, z, index,
                                   args.radiative_efficiency, args.lum_floor)
@@ -211,17 +231,17 @@ def main():
         fig, axes = plt.subplots(1, n_runs, figsize=(6 * n_runs, 5.4), dpi=args.dpi,
                                  squeeze=False)
         axes = axes[0]
-        for panel, (ax, sim_file, run_name, index) in enumerate(
-                zip(axes, sim_files, args.runs, indices)):
+        for panel, (ax, sim_file, label, index) in enumerate(
+                zip(axes, sim_files, labels, indices)):
             bh_2dplot.bh_subhalo_2Dplot(
                 sim_file, snap, z, index,
-                view=view, bg_ptype=args.bg_ptype, box_length=box_length,
+                view=view, bg_ptype=args.bg_ptype, bg_layers=args.bg_layers,
+                box_length=box_length,
                 Nbins=args.nbins, radiative_efficiency=args.radiative_efficiency,
                 cmap=args.bh_cmap, bg_cmap=args.bg_cmap, bg_method=args.bg_method,
                 adaptive_k=args.adaptive_k, lum_floor=args.lum_floor,
                 vmin=vmin, vmax=vmax, ax=ax, show_size_legend=(panel == n_runs - 1),
                 colorbar=False)
-            label = SEED_MODEL_LABELS.get(run_name, run_name)
             ax.set_title(f"{label}\n{ax.get_title()}")
 
         cbar = fig.colorbar(ScalarMappable(norm=Normalize(vmin, vmax), cmap=args.bh_cmap),
@@ -233,7 +253,7 @@ def main():
             f"bh_2dplot_seedcomp_snap{snap}_logMstar{args.log_stellar_mass:g}_"
             f"{'_vs_'.join(SEED_MODEL_LABELS.get(run, run) for run in args.runs)}_"
             f"sub{'_'.join(str(index) for index in indices)}_{view}_"
-            f"bg{args.bg_ptype}_{args.box_length}_{args.bg_cmap}_{args.bg_method}{suffix}.pdf")
+            f"bg{''.join(str(p_type) for p_type in args.bg_ptype)}{'layers' if args.bg_layers else ''}_{args.box_length}_{args.bg_cmap}_{args.bg_method}{suffix}.pdf")
         fig.savefig(save_name, bbox_inches='tight', dpi=args.dpi)
         print(f"Saved {save_name}")
         plt.close(fig)
