@@ -2,7 +2,6 @@ import numpy as np
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
 import matplotlib.font_manager as fm
-from matplotlib.patches import Circle
 from mpl_toolkits.axes_grid1.anchored_artists import AnchoredSizeBar
 from scipy.ndimage import gaussian_filter
 
@@ -26,7 +25,6 @@ GAS_LAYER_CMAP = mcolors.LinearSegmentedColormap.from_list(
 # diffuse halo gas does not fill the box or bleach the stellar layer to white
 GAS_LAYER_DYNAMIC_RANGE_DEX = 2.0
 GAS_LAYER_BRIGHTNESS = 0.6
-PTYPE_NAMES = {0: 'gas', 1: 'DM', 4: 'stars'}
 
 
 def _nice_length(x):
@@ -142,7 +140,6 @@ def bh_subhalo_2Dplot(sim_file, snap, desired_redshift, subhalo_index,
                       bg_method='adaptive', adaptive_k=16, facecolor='black',
                       s_min=4, s_max=120, logM_ref=(5.0, 9.0),
                       lum_floor=1e38, vmin=None, vmax=None, scalebar=True,
-                      show_half_mass_radius=True,
                       ax=None, figsize=(6.5, 5), show_size_legend=True,
                       colorbar=True, save_name=None, dpi=200):
     """
@@ -174,8 +171,7 @@ def bh_subhalo_2Dplot(sim_file, snap, desired_redshift, subhalo_index,
     adaptive_k     : neighbours for the adaptive smoothing length (bigger=smoother)
     bg_smooth      : gaussian smoothing of the background image, in pixels (hist)
     scalebar       : draw a physical scale bar (twoDplot style) and hide ticks
-    show_half_mass_radius : faint dotted circle at the stellar half-mass radius
-    show_size_legend : draw the BH size key (and, with bg_layers, the layer key)
+    show_size_legend : draw the BH size key
     logM_ref       : (min, max) log10(M_BH/Msun) mapped onto (s_min, s_max)
     lum_floor      : L_bol value assigned to non-accreting (Mdot=0) BHs
     vmin, vmax     : colour limits for log10(L_bol); None -> from data
@@ -284,12 +280,6 @@ def bh_subhalo_2Dplot(sim_file, snap, desired_redshift, subhalo_index,
         ax.imshow(np.clip(rgb, 0.0, 1.0).transpose(1, 0, 2), origin='lower',
                   extent=(-half, half, -half, half), interpolation='nearest',
                   zorder=0)
-        if show_size_legend:
-            for row, (p_type, *_) in enumerate(layers):
-                layer_cmap = GAS_LAYER_CMAP if p_type == 0 else plt.get_cmap(bg_cmap)
-                ax.text(0.03, 0.97 - 0.06 * row, PTYPE_NAMES.get(p_type, f"p_type {p_type}"),
-                        transform=ax.transAxes, ha='left', va='top', fontsize=10,
-                        fontweight='bold', color=layer_cmap(0.8), zorder=4)
     else:
         if len(layers) > 1 and any(weights is None for *_, weights in layers):
             raise ValueError(f"cannot stack p_types {bg_ptypes}: only types with a "
@@ -311,10 +301,17 @@ def bh_subhalo_2Dplot(sim_file, snap, desired_redshift, subhalo_index,
     frac = np.clip((logM - lo) / (hi - lo), 0.0, 1.0)
     sizes = s_min + (s_max - s_min) * frac
 
+    # a BH outside its host's stellar half-mass radius is wandering, everything
+    # inside it is central, as in wandering_bh_catalog; wanderers are outlined
+    # in white so the split can be read off the markers themselves
+    is_wandering = np.linalg.norm(bh_d, axis=1) > stellar_half_mass_radius
+    n_wandering = int(np.count_nonzero(is_wandering))
+
     c = np.log10(Lbol)
     sc = ax.scatter(bh_x, bh_y, s=sizes, c=c, cmap=cmap,
-                    vmin=vmin, vmax=vmax, edgecolor='black', linewidth=0.7,
-                    zorder=3)
+                    vmin=vmin, vmax=vmax, linewidth=0.7, zorder=3,
+                    edgecolor=['white' if wandering else 'black'
+                               for wandering in is_wandering])
 
     if colorbar:
         cbar = fig.colorbar(sc, ax=ax)
@@ -335,11 +332,6 @@ def bh_subhalo_2Dplot(sim_file, snap, desired_redshift, subhalo_index,
                   loc='upper right', labelspacing=1.1, frameon=True,
                   fontsize=8, title_fontsize=8)
 
-    if show_half_mass_radius and stellar_half_mass_radius > 0:
-        ax.add_patch(Circle((0.0, 0.0), stellar_half_mass_radius, fill=False,
-                            edgecolor='white', linestyle=':', linewidth=1.0,
-                            alpha=0.6, zorder=2))
-
     ax.set_xlim(-half, half)
     ax.set_ylim(-half, half)
     ax.set_aspect('equal')
@@ -356,9 +348,18 @@ def bh_subhalo_2Dplot(sim_file, snap, desired_redshift, subhalo_index,
                               fontproperties=fontprops)
         ax.add_artist(bar)
 
-    ax.set_title(rf"$z={desired_redshift:.2f}$,  "
-                 rf"$M_\star={_fmt_mass(Mstar)}\,M_\odot$,  "
-                 rf"$N_{{\rm BH}}={n_bh}$")
+    ax.text(0.03, 0.97,
+            rf"$z={desired_redshift:.2f}$" "\n"
+            rf"$M_\star={_fmt_mass(Mstar)}\,M_\odot$",
+            transform=ax.transAxes, ha='left', va='top', color='white',
+            fontsize=10, linespacing=1.6, zorder=4)
+
+    ax.text(0.97, 0.03,
+            rf"$N_{{\rm total}}={n_bh}$" "\n"
+            rf"$N_{{\rm wandering}}={n_wandering}$" "\n"
+            rf"$N_{{\rm central}}={n_bh - n_wandering}$",
+            transform=ax.transAxes, ha='right', va='bottom', color='white',
+            fontsize=9, linespacing=1.6, zorder=4)
 
     if save_name is not None:
         fig.savefig(save_name, bbox_inches='tight', dpi=dpi)

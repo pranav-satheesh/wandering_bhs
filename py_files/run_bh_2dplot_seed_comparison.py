@@ -242,7 +242,7 @@ def main():
                 adaptive_k=args.adaptive_k, lum_floor=args.lum_floor,
                 vmin=vmin, vmax=vmax, ax=ax, show_size_legend=(panel == n_runs - 1),
                 colorbar=False)
-            ax.set_title(f"{label}\n{ax.get_title()}")
+            ax.set_title(label)
 
         cbar = fig.colorbar(ScalarMappable(norm=Normalize(vmin, vmax), cmap=args.bh_cmap),
                             ax=axes, fraction=0.025, pad=0.02)

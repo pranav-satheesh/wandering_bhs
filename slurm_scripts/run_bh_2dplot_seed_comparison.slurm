@@ -35,9 +35,7 @@ bg_method=adaptive
 adaptive_k=16
 bh_cmap=viridis
 
-# one figure set per background (0=gas, 1=DM, 4=stars): stars only,
-# gas + stars as separate colour layers, gas only
-for background in "4" "0 4 --bg_layers" "0 --bg_layers"; do
+# gas (0) and stars (4) as their own colour layers
 python ${codePath}/run_bh_2dplot_seed_comparison.py \
   --simPath $simPath \
   --reference_run $reference_run \
@@ -48,7 +46,8 @@ python ${codePath}/run_bh_2dplot_seed_comparison.py \
   --halo_type $halo_type \
   --max_dlogm $max_dlogm \
   --outDir $outDir \
-  --bg_ptype $background \
+  --bg_ptype 0 4 \
+  --bg_layers \
   --views $views \
   --radiative_efficiency $radiative_efficiency \
   --box_length $box_length \
@@ -57,4 +56,3 @@ python ${codePath}/run_bh_2dplot_seed_comparison.py \
   --bg_method $bg_method \
   --adaptive_k $adaptive_k \
   --bh_cmap $bh_cmap
-done
