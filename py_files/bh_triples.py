@@ -2,7 +2,7 @@
 
 Applies the triplet-formation criterion of Li et al. (2026), "Set them free: extending RAMCOAL
 to model massive black hole triplets in hydrodynamical simulations of galaxies"
-(arXiv:2607.04121), to the BRAHMA heavy-lenient and heavy-restrictive boxes.
+(arXiv:2607.04121), to the BRAHMA heavy-lenient and heavy-strict boxes.
 
 RAMCOAL is a subgrid model inside RAMSES, so its triplet trigger is written in terms of the
 sink resolution sphere rather than a merger-tree delay time. The three tests it applies are
@@ -40,7 +40,7 @@ import h5py
 from cosmo_sim_tools import brahma
 
 SEED_MODELS = {'SM5_LW10_DFD_3_TNG': 'Heavy-lenient',
-               'SM5_LW10_LOWSPIN_RICH_DFD_3_TNG': 'Heavy-restrictive'}
+               'SM5_LW10_LOWSPIN_RICH_DFD_3_TNG': 'Heavy-strict'}
 
 SIM_PATH = ('/orange/lblecha/aklantbhowmick/GAS_BASED_SEED_MODEL_UNIFORM_RUNS/'
             'L12p5n512/AREPO/')
